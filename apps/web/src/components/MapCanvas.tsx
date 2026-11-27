@@ -1,14 +1,24 @@
 "use client";
 
 import type { Pin, Place } from "@/lib/types";
+import { setWorkerUrl } from "maplibre-gl";
 import { useRef } from "react";
 import Map, { Marker, NavigationControl, type MapRef } from "react-map-gl/maplibre";
 import "maplibre-gl/dist/maplibre-gl.css";
 
+// Next bundles the MapLibre worker to a URL that returns HTML, so vector tiles
+// never decode and only the coarse relief raster shows. Serve the real worker.
+if (typeof window !== "undefined") {
+  setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
+}
+
 const mapboxToken = process.env.NEXT_PUBLIC_MAPBOX_TOKEN;
+// "bright" is vector coastlines. OpenFreeMap "liberty" paints a coarse Natural
+// Earth relief through zoom 7, which closes the Irish Sea. Globe projection
+// keeps Britain from looking larger than Spain when you are zoomed out.
 const style = mapboxToken
   ? "mapbox://styles/mapbox/light-v11"
-  : "https://tiles.openfreemap.org/styles/liberty";
+  : "https://tiles.openfreemap.org/styles/bright";
 
 export function MapCanvas({
   pins,
@@ -30,7 +40,7 @@ export function MapCanvas({
       ref={mapRef}
       initialViewState={{ latitude: 20, longitude: 12, zoom: 1.7 }}
       mapStyle={style}
-      attributionControl={false}
+      projection="globe"
       style={{ width: "100%", height: "100%" }}
       onClick={(event) => {
         if (event.features?.length) return;
