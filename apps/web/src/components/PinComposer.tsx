@@ -57,6 +57,11 @@ export function PinComposer({
           </button>
         ))}
       </div>
+      {status === "visited" && (
+        <p className="sans" style={{ margin: 0, color: "var(--ink-soft)", fontSize: 14 }}>
+          This starts a trip. You can add other places to it, and set the dates on each one.
+        </p>
+      )}
       <label className="field sans">
         <span>A note, if you want one</span>
         <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} />

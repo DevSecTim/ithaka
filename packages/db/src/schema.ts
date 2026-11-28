@@ -143,11 +143,9 @@ export const trips = pgTable(
   "trips",
   {
     id: text("id").primaryKey(),
-    pinId: text("pin_id")
+    circleId: text("circle_id")
       .notNull()
-      .references(() => pins.id, { onDelete: "cascade" }),
-    startDate: date("start_date"),
-    endDate: date("end_date"),
+      .references(() => circles.id, { onDelete: "cascade" }),
     coverPhotoId: text("cover_photo_id"),
     note: text("note"),
     createdBy: text("created_by")
@@ -155,7 +153,31 @@ export const trips = pgTable(
       .references(() => user.id),
     ...timestamps(),
   },
-  (t) => [index("trips_pin_id_idx").on(t.pinId)],
+  (t) => [index("trips_circle_id_idx").on(t.circleId)],
+);
+
+// A visit is one stay at a pin. Dates live here so the same place can be
+// visited more than once, and one trip can include several pins.
+export const pinVisits = pgTable(
+  "pin_visits",
+  {
+    id: text("id").primaryKey(),
+    pinId: text("pin_id")
+      .notNull()
+      .references(() => pins.id, { onDelete: "cascade" }),
+    tripId: text("trip_id")
+      .notNull()
+      .references(() => trips.id, { onDelete: "cascade" }),
+    startDate: date("start_date"),
+    endDate: date("end_date"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    ...timestamps(),
+  },
+  (t) => [
+    uniqueIndex("pin_visits_trip_pin_idx").on(t.tripId, t.pinId),
+    index("pin_visits_pin_id_idx").on(t.pinId),
+    index("pin_visits_trip_id_idx").on(t.tripId),
+  ],
 );
 
 export const tripTravelers = pgTable(
@@ -231,6 +253,7 @@ export const accountRelations = relations(account, ({ one }) => ({
 export const circleRelations = relations(circles, ({ many }) => ({
   members: many(circleMembers),
   pins: many(pins),
+  trips: many(trips),
   invites: many(invites),
 }));
 
@@ -243,7 +266,7 @@ export const pinRelations = relations(pins, ({ one, many }) => ({
   circle: one(circles, { fields: [pins.circleId], references: [circles.id] }),
   creator: one(user, { fields: [pins.createdBy], references: [user.id] }),
   wishes: many(pinWishes),
-  trips: many(trips),
+  visits: many(pinVisits),
 }));
 
 export const pinWishRelations = relations(pinWishes, ({ one }) => ({
@@ -252,9 +275,16 @@ export const pinWishRelations = relations(pinWishes, ({ one }) => ({
 }));
 
 export const tripRelations = relations(trips, ({ one, many }) => ({
-  pin: one(pins, { fields: [trips.pinId], references: [pins.id] }),
+  circle: one(circles, { fields: [trips.circleId], references: [circles.id] }),
+  creator: one(user, { fields: [trips.createdBy], references: [user.id] }),
+  stops: many(pinVisits),
   travelers: many(tripTravelers),
   photos: many(photos),
+}));
+
+export const pinVisitRelations = relations(pinVisits, ({ one }) => ({
+  pin: one(pins, { fields: [pinVisits.pinId], references: [pins.id] }),
+  trip: one(trips, { fields: [pinVisits.tripId], references: [trips.id] }),
 }));
 
 export const tripTravelerRelations = relations(tripTravelers, ({ one }) => ({

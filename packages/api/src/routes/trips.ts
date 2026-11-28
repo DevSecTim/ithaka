@@ -1,35 +1,25 @@
 import { db } from "@ithaka/db";
-import { photos, pins, tripTravelers, trips, user } from "@ithaka/db/schema";
-import { canContribute, createTripSchema, updateTripSchema } from "@ithaka/shared";
-import { desc, eq, inArray } from "drizzle-orm";
+import { pinVisits, pins, tripTravelers, trips } from "@ithaka/db/schema";
+import { addStopSchema, canContribute, createTripSchema, updateTripSchema, updateVisitSchema } from "@ithaka/shared";
+import { desc, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { AppEnv } from "../context";
 import { requireMembership } from "../context";
 import { id } from "../ids";
-import { publicPhotoUrl } from "../storage";
+import {
+  TripError,
+  addStopToTrip,
+  assembleTrips,
+  createTripWithStop,
+  removeStop,
+  tripPayload,
+  updateVisitDates,
+} from "../trip-data";
 
-async function tripPayload(tripId: string) {
-  const trip = await db.query.trips.findFirst({ where: eq(trips.id, tripId) });
-  if (!trip) throw new HTTPException(404, { message: "Trip not found" });
-  const pin = await db.query.pins.findFirst({ where: eq(pins.id, trip.pinId) });
-  const travelers = await db
-    .select({ userId: user.id, name: user.name, image: user.image })
-    .from(tripTravelers)
-    .innerJoin(user, eq(tripTravelers.userId, user.id))
-    .where(eq(tripTravelers.tripId, tripId));
-  const album = await db.select().from(photos).where(eq(photos.tripId, tripId));
-  return {
-    ...trip,
-    pin,
-    travelers,
-    photos: album.map((photo) => ({ ...photo, url: publicPhotoUrl(photo.storageKey) })),
-    coverUrl: album.find((p) => p.id === trip.coverPhotoId)?.storageKey
-      ? publicPhotoUrl(album.find((p) => p.id === trip.coverPhotoId)!.storageKey)
-      : album[0]
-        ? publicPhotoUrl(album[0].storageKey)
-        : null,
-  };
+function rethrow(error: unknown): never {
+  if (error instanceof TripError) throw new HTTPException(error.status, { message: error.message });
+  throw error;
 }
 
 export const tripRoutes = new Hono<AppEnv>()
@@ -37,12 +27,12 @@ export const tripRoutes = new Hono<AppEnv>()
     const me = c.get("user");
     const circleId = c.req.param("circleId");
     await requireMembership(me.id, circleId);
-    const circlePins = await db.select().from(pins).where(eq(pins.circleId, circleId));
-    const pinIds = circlePins.map((p) => p.id);
-    if (pinIds.length === 0) return c.json({ trips: [] });
-    const tripRows = await db.select().from(trips).where(inArray(trips.pinId, pinIds)).orderBy(desc(trips.createdAt));
-    const payloads = await Promise.all(tripRows.map((t) => tripPayload(t.id)));
-    return c.json({ trips: payloads });
+    const tripRows = await db
+      .select({ id: trips.id })
+      .from(trips)
+      .where(eq(trips.circleId, circleId))
+      .orderBy(desc(trips.createdAt));
+    return c.json({ trips: await assembleTrips(tripRows.map((trip) => trip.id)) });
   })
   .post("/pins/:pinId/trips", async (c) => {
     const me = c.get("user");
@@ -54,30 +44,37 @@ export const tripRoutes = new Hono<AppEnv>()
       throw new HTTPException(403, { message: "You cannot add trips in this circle" });
     }
     const body = createTripSchema.parse(await c.req.json().catch(() => ({})));
-    const tripId = id("trip");
-    await db.insert(trips).values({
-      id: tripId,
-      pinId,
-      startDate: body.startDate,
-      endDate: body.endDate,
-      note: body.note,
-      createdBy: me.id,
-    });
-    const travelers = body.travelerIds?.length ? body.travelerIds : [me.id];
-    await db.insert(tripTravelers).values(travelers.map((userId) => ({ id: id("trav"), tripId, userId })));
-    if (pin.status !== "visited") {
-      await db.update(pins).set({ status: "visited", updatedAt: new Date() }).where(eq(pins.id, pinId));
+    try {
+      const tripId = body.tripId
+        ? await addStopToTrip({
+            tripId: body.tripId,
+            pinId,
+            startDate: body.startDate,
+            endDate: body.endDate,
+          })
+        : await createTripWithStop({
+            circleId: pin.circleId,
+            pinId,
+            userId: me.id,
+            startDate: body.startDate,
+            endDate: body.endDate,
+            note: body.note,
+            travelerIds: body.travelerIds,
+          });
+      if (body.tripId && body.note) {
+        await db.update(trips).set({ note: body.note, updatedAt: new Date() }).where(eq(trips.id, tripId));
+      }
+      return c.json({ trip: await tripPayload(tripId) }, 201);
+    } catch (error) {
+      rethrow(error);
     }
-    return c.json({ trip: await tripPayload(tripId) }, 201);
   })
   .get("/trips/:tripId", async (c) => {
     const me = c.get("user");
     const tripId = c.req.param("tripId");
     const trip = await db.query.trips.findFirst({ where: eq(trips.id, tripId) });
     if (!trip) throw new HTTPException(404, { message: "Trip not found" });
-    const pin = await db.query.pins.findFirst({ where: eq(pins.id, trip.pinId) });
-    if (!pin) throw new HTTPException(404, { message: "Pin not found" });
-    await requireMembership(me.id, pin.circleId);
+    await requireMembership(me.id, trip.circleId);
     return c.json({ trip: await tripPayload(tripId) });
   })
   .patch("/trips/:tripId", async (c) => {
@@ -85,9 +82,7 @@ export const tripRoutes = new Hono<AppEnv>()
     const tripId = c.req.param("tripId");
     const trip = await db.query.trips.findFirst({ where: eq(trips.id, tripId) });
     if (!trip) throw new HTTPException(404, { message: "Trip not found" });
-    const pin = await db.query.pins.findFirst({ where: eq(pins.id, trip.pinId) });
-    if (!pin) throw new HTTPException(404, { message: "Pin not found" });
-    const membership = await requireMembership(me.id, pin.circleId);
+    const membership = await requireMembership(me.id, trip.circleId);
     if (!canContribute(membership.role)) {
       throw new HTTPException(403, { message: "You cannot edit this scrapbook" });
     }
@@ -95,8 +90,6 @@ export const tripRoutes = new Hono<AppEnv>()
     await db
       .update(trips)
       .set({
-        startDate: body.startDate === undefined ? trip.startDate : body.startDate,
-        endDate: body.endDate === undefined ? trip.endDate : body.endDate,
         note: body.note === undefined ? trip.note : body.note,
         coverPhotoId: body.coverPhotoId === undefined ? trip.coverPhotoId : body.coverPhotoId,
         updatedAt: new Date(),
@@ -111,4 +104,62 @@ export const tripRoutes = new Hono<AppEnv>()
       }
     }
     return c.json({ trip: await tripPayload(tripId) });
+  })
+  .post("/trips/:tripId/stops", async (c) => {
+    const me = c.get("user");
+    const tripId = c.req.param("tripId");
+    const trip = await db.query.trips.findFirst({ where: eq(trips.id, tripId) });
+    if (!trip) throw new HTTPException(404, { message: "Trip not found" });
+    const membership = await requireMembership(me.id, trip.circleId);
+    if (!canContribute(membership.role)) {
+      throw new HTTPException(403, { message: "You cannot edit this trip" });
+    }
+    const body = addStopSchema.parse(await c.req.json());
+    try {
+      await addStopToTrip({
+        tripId,
+        pinId: body.pinId,
+        startDate: body.startDate,
+        endDate: body.endDate,
+      });
+    } catch (error) {
+      rethrow(error);
+    }
+    return c.json({ trip: await tripPayload(tripId) }, 201);
+  })
+  .delete("/trips/:tripId/stops/:pinId", async (c) => {
+    const me = c.get("user");
+    const tripId = c.req.param("tripId");
+    const pinId = c.req.param("pinId");
+    const trip = await db.query.trips.findFirst({ where: eq(trips.id, tripId) });
+    if (!trip) throw new HTTPException(404, { message: "Trip not found" });
+    const membership = await requireMembership(me.id, trip.circleId);
+    if (!canContribute(membership.role)) {
+      throw new HTTPException(403, { message: "You cannot edit this trip" });
+    }
+    try {
+      const result = await removeStop(tripId, pinId);
+      return c.json({ ok: true, ...result });
+    } catch (error) {
+      rethrow(error);
+    }
+  })
+  .patch("/pin-visits/:visitId", async (c) => {
+    const me = c.get("user");
+    const visitId = c.req.param("visitId");
+    const body = updateVisitSchema.parse(await c.req.json());
+    const visit = await db.query.pinVisits.findFirst({ where: eq(pinVisits.id, visitId) });
+    if (!visit) throw new HTTPException(404, { message: "Visit not found" });
+    const trip = await db.query.trips.findFirst({ where: eq(trips.id, visit.tripId) });
+    if (!trip) throw new HTTPException(404, { message: "Trip not found" });
+    const membership = await requireMembership(me.id, trip.circleId);
+    if (!canContribute(membership.role)) {
+      throw new HTTPException(403, { message: "You cannot edit this visit" });
+    }
+    try {
+      await updateVisitDates(visitId, body);
+    } catch (error) {
+      rethrow(error);
+    }
+    return c.json({ trip: await tripPayload(trip.id) });
   });

@@ -1,5 +1,5 @@
 import { db } from "@ithaka/db";
-import { photos, pinWishes, pins, tripTravelers, trips, user } from "@ithaka/db/schema";
+import { pinVisits, pinWishes, pins, trips, user } from "@ithaka/db/schema";
 import {
   canContribute,
   canDeleteOthersContent,
@@ -7,13 +7,18 @@ import {
   createPinSchema,
   updatePinSchema,
 } from "@ithaka/shared";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { AppEnv } from "../context";
 import { requireMembership } from "../context";
 import { id } from "../ids";
-import { publicPhotoUrl } from "../storage";
+import { TripError, addStopToTrip, assembleTrips, compareVisits, createTripWithStop, deleteEmptyTrips, syncPinStatus } from "../trip-data";
+
+function rethrow(error: unknown): never {
+  if (error instanceof TripError) throw new HTTPException(error.status, { message: error.message });
+  throw error;
+}
 
 async function pinPayload(pinId: string) {
   const pin = await db.query.pins.findFirst({ where: eq(pins.id, pinId) });
@@ -25,43 +30,29 @@ async function pinPayload(pinId: string) {
     .innerJoin(user, eq(pinWishes.userId, user.id))
     .where(eq(pinWishes.pinId, pinId));
 
-  const tripRows = await db.select().from(trips).where(eq(trips.pinId, pinId)).orderBy(desc(trips.createdAt));
-  const tripIds = tripRows.map((t) => t.id);
-
-  const travelerRows =
-    tripIds.length === 0
-      ? []
-      : await db
-          .select({
-            tripId: tripTravelers.tripId,
-            userId: user.id,
-            name: user.name,
-            image: user.image,
-          })
-          .from(tripTravelers)
-          .innerJoin(user, eq(tripTravelers.userId, user.id))
-          .where(inArray(tripTravelers.tripId, tripIds));
-
-  const photoRows =
-    tripIds.length === 0
-      ? []
-      : await db.select().from(photos).where(inArray(photos.tripId, tripIds));
-
-  const mappedTrips = tripRows.map((trip) => ({
-    ...trip,
-    travelers: travelerRows.filter((t) => t.tripId === trip.id),
-    photos: photoRows
-      .filter((p) => p.tripId === trip.id)
-      .map((photo) => ({ ...photo, url: publicPhotoUrl(photo.storageKey) })),
-    coverUrl: photoRows.find((p) => p.id === trip.coverPhotoId || p.tripId === trip.id)?.storageKey
-      ? publicPhotoUrl(
-          photoRows.find((p) => p.id === trip.coverPhotoId)?.storageKey ??
-            photoRows.find((p) => p.tripId === trip.id)!.storageKey,
-        )
-      : null,
+  const visitRows = await db
+    .select()
+    .from(pinVisits)
+    .where(eq(pinVisits.pinId, pinId))
+    .orderBy(sql`${pinVisits.startDate} desc nulls last`, desc(pinVisits.createdAt));
+  const assembled = await assembleTrips(visitRows.map((visit) => visit.tripId));
+  const tripsById = new Map(assembled.map((trip) => [trip.id, trip]));
+  const visits = visitRows.map((visit) => ({
+    id: visit.id,
+    pinId: visit.pinId,
+    tripId: visit.tripId,
+    startDate: visit.startDate,
+    endDate: visit.endDate,
+    trip: tripsById.get(visit.tripId) ?? null,
   }));
 
-  return { ...pin, wishes, trips: mappedTrips, coverUrl: mappedTrips[0]?.coverUrl ?? null };
+  return {
+    ...pin,
+    wishes,
+    visits,
+    latestVisit: visits[0] ? { startDate: visits[0].startDate, endDate: visits[0].endDate } : null,
+    coverUrl: visits[0]?.trip?.coverUrl ?? null,
+  };
 }
 
 export const pinRoutes = new Hono<AppEnv>()
@@ -80,26 +71,22 @@ export const pinRoutes = new Hono<AppEnv>()
     });
 
     const pinIds = filtered.map((p) => p.id);
-    const tripRows =
-      pinIds.length === 0
-        ? []
-        : await db.select().from(trips).where(inArray(trips.pinId, pinIds)).orderBy(desc(trips.createdAt));
-    const coverIds = tripRows.map((t) => t.coverPhotoId).filter((value): value is string => Boolean(value));
-    const coverPhotos =
-      coverIds.length === 0 ? [] : await db.select().from(photos).where(inArray(photos.id, coverIds));
-    const firstPhotos =
-      tripRows.length === 0
-        ? []
-        : await db.select().from(photos).where(inArray(photos.tripId, tripRows.map((t) => t.id)));
+    const visitRows =
+      pinIds.length === 0 ? [] : await db.select().from(pinVisits).where(inArray(pinVisits.pinId, pinIds));
+    const latestByPin = new Map<string, (typeof visitRows)[number]>();
+    for (const visit of visitRows) {
+      const current = latestByPin.get(visit.pinId);
+      if (!current || compareVisits(visit, current) < 0) latestByPin.set(visit.pinId, visit);
+    }
+    const assembled = await assembleTrips([...latestByPin.values()].map((visit) => visit.tripId));
+    const coverByTrip = new Map(assembled.map((trip) => [trip.id, trip.coverUrl]));
 
     const list = filtered.map((pin) => {
-      const latestTrip = tripRows.find((t) => t.pinId === pin.id);
-      const cover =
-        coverPhotos.find((p) => p.id === latestTrip?.coverPhotoId) ??
-        firstPhotos.find((p) => p.tripId === latestTrip?.id);
+      const latest = latestByPin.get(pin.id);
       return {
         ...pin,
-        coverUrl: cover ? publicPhotoUrl(cover.storageKey) : null,
+        latestVisit: latest ? { startDate: latest.startDate, endDate: latest.endDate } : null,
+        coverUrl: latest ? (coverByTrip.get(latest.tripId) ?? null) : null,
       };
     });
 
@@ -129,11 +116,11 @@ export const pinRoutes = new Hono<AppEnv>()
       await db.insert(pinWishes).values({ id: id("wish"), pinId, userId: me.id });
     }
     if (body.status === "visited") {
-      await db.insert(trips).values({
-        id: id("trip"),
+      await createTripWithStop({
+        circleId,
         pinId,
+        userId: me.id,
         note: body.note,
-        createdBy: me.id,
       });
     }
     return c.json({ pin: await pinPayload(pinId) }, 201);
@@ -166,6 +153,7 @@ export const pinRoutes = new Hono<AppEnv>()
         updatedAt: new Date(),
       })
       .where(eq(pins.id, pinId));
+    await syncPinStatus(pinId);
     return c.json({ pin: await pinPayload(pinId) });
   })
   .delete("/pins/:pinId", async (c) => {
@@ -177,7 +165,9 @@ export const pinRoutes = new Hono<AppEnv>()
     if (pin.createdBy !== me.id && !canDeleteOthersContent(membership.role)) {
       throw new HTTPException(403, { message: "You cannot remove this pin" });
     }
+    const visits = await db.select({ tripId: pinVisits.tripId }).from(pinVisits).where(eq(pinVisits.pinId, pinId));
     await db.delete(pins).where(eq(pins.id, pinId));
+    await deleteEmptyTrips(visits.map((visit) => visit.tripId));
     return c.json({ ok: true });
   })
   .post("/pins/:pinId/wish", async (c) => {
@@ -206,19 +196,31 @@ export const pinRoutes = new Hono<AppEnv>()
       throw new HTTPException(403, { message: "You cannot convert this pin" });
     }
     const body = convertPinSchema.parse(await c.req.json().catch(() => ({})));
-    await db.update(pins).set({ status: "visited", updatedAt: new Date() }).where(eq(pins.id, pinId));
-    const tripId = id("trip");
-    await db.insert(trips).values({
-      id: tripId,
-      pinId,
-      startDate: body.startDate,
-      endDate: body.endDate,
-      note: body.note,
-      createdBy: me.id,
-    });
-    const travelers = body.travelerIds?.length ? body.travelerIds : [me.id];
-    await db.insert(tripTravelers).values(
-      travelers.map((userId) => ({ id: id("trav"), tripId, userId })),
-    );
+    try {
+      if (body.tripId) {
+        const trip = await db.query.trips.findFirst({ where: eq(trips.id, body.tripId) });
+        if (!trip || trip.circleId !== pin.circleId) {
+          throw new HTTPException(404, { message: "Trip not found" });
+        }
+        await addStopToTrip({
+          tripId: trip.id,
+          pinId,
+          startDate: body.startDate,
+          endDate: body.endDate,
+        });
+      } else {
+        await createTripWithStop({
+          circleId: pin.circleId,
+          pinId,
+          userId: me.id,
+          startDate: body.startDate,
+          endDate: body.endDate,
+          note: body.note,
+          travelerIds: body.travelerIds,
+        });
+      }
+    } catch (error) {
+      rethrow(error);
+    }
     return c.json({ pin: await pinPayload(pinId) });
   });

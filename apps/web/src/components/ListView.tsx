@@ -1,5 +1,6 @@
 "use client";
 
+import { formatRange } from "@/lib/trips";
 import type { Pin } from "@/lib/types";
 import { useMemo, useState } from "react";
 
@@ -62,7 +63,9 @@ export function ListView({ pins, onSelect }: { pins: Pin[]; onSelect: (id: strin
               <span>
                 <strong>{pin.placeName}</strong>
                 <div className="sans" style={{ fontSize: 12, color: "var(--ink-soft)", textTransform: "capitalize" }}>
-                  {pin.status}
+                  {pin.latestVisit?.startDate || pin.latestVisit?.endDate
+                    ? formatRange(pin.latestVisit.startDate, pin.latestVisit.endDate)
+                    : pin.status}
                 </div>
               </span>
             </button>

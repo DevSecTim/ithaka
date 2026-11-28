@@ -1,4 +1,5 @@
-import { describe, it, expect } from "vitest";
+import { addStopSchema, convertPinSchema, updateVisitSchema } from "@ithaka/shared";
+import { describe, expect, it } from "vitest";
 import { app } from "../app";
 
 describe("Health Check", () => {
@@ -34,6 +35,30 @@ describe("CORS Configuration", () => {
     });
     
     expect(res.headers.get("access-control-allow-origin")).toBeTruthy();
+  });
+});
+
+describe("Trip dates", () => {
+  it("accepts a visit date range and a stop on an existing trip", () => {
+    const visit = convertPinSchema.parse({
+      startDate: "2024-06-01",
+      endDate: "2024-06-03",
+    });
+    const again = convertPinSchema.parse({
+      tripId: "trip_existing",
+      startDate: "2025-09-01",
+      endDate: "2025-09-04",
+    });
+    const stop = addStopSchema.parse({ pinId: "pin_porto", startDate: "2024-06-04", endDate: "2024-06-06" });
+
+    expect(visit.endDate).toBe("2024-06-03");
+    expect(again.tripId).toBe("trip_existing");
+    expect(stop.pinId).toBe("pin_porto");
+  });
+
+  it("rejects a visit that ends before it starts", () => {
+    const parsed = updateVisitSchema.safeParse({ startDate: "2024-06-08", endDate: "2024-06-01" });
+    expect(parsed.success).toBe(false);
   });
 });
 

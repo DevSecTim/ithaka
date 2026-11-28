@@ -30,20 +30,39 @@ export type Pin = {
   createdBy: string;
   coverUrl?: string | null;
   wishes?: Member[];
-  trips?: Trip[];
+  visits?: PinVisit[];
+  latestVisit?: { startDate?: string | null; endDate?: string | null } | null;
+};
+
+export type PinVisit = {
+  id: string;
+  pinId: string;
+  tripId: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  trip?: Trip | null;
+};
+
+export type TripStop = {
+  id: string;
+  pinId: string;
+  placeName: string;
+  lat: number;
+  lng: number;
+  countryCode?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
 };
 
 export type Trip = {
   id: string;
-  pinId: string;
-  startDate?: string | null;
-  endDate?: string | null;
+  circleId: string;
   note?: string | null;
   coverPhotoId?: string | null;
   coverUrl?: string | null;
   travelers: Member[];
   photos: Photo[];
-  pin?: { id: string; placeName: string; lat: number; lng: number };
+  stops: TripStop[];
 };
 
 export type Photo = {
