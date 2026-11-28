@@ -46,6 +46,12 @@ export const api = {
   scrapbook: (circleId: string) => request<{ trips: Trip[] }>(`/api/circles/${circleId}/scrapbook`),
   updateTrip: (tripId: string, body: Record<string, unknown>) =>
     request<{ trip: Trip }>(`/api/trips/${tripId}`, { method: "PATCH", body: JSON.stringify(body) }),
+  updateVisit: (visitId: string, body: { startDate?: string | null; endDate?: string | null }) =>
+    request<{ trip: Trip }>(`/api/pin-visits/${visitId}`, { method: "PATCH", body: JSON.stringify(body) }),
+  addStop: (tripId: string, body: { pinId: string; startDate?: string; endDate?: string }) =>
+    request<{ trip: Trip }>(`/api/trips/${tripId}/stops`, { method: "POST", body: JSON.stringify(body) }),
+  removeStop: (tripId: string, pinId: string) =>
+    request<{ ok: boolean; tripDeleted: boolean }>(`/api/trips/${tripId}/stops/${pinId}`, { method: "DELETE" }),
   searchPlaces: (q: string) => request<{ places: Place[] }>(`/api/places?q=${encodeURIComponent(q)}`),
   reverseGeocode: (lat: number, lng: number) =>
     request<{ place: Place | null }>(`/api/places/reverse?lat=${lat}&lng=${lng}`),

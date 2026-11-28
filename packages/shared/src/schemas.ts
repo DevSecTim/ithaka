@@ -29,27 +29,53 @@ export const updatePinSchema = z.object({
   countryCode: z.string().trim().length(2).nullable().optional(),
 });
 
-export const convertPinSchema = z.object({
-  startDate: z.string().date().optional(),
-  endDate: z.string().date().optional(),
-  travelerIds: z.array(z.string()).optional(),
-  note: z.string().trim().max(2000).optional(),
-});
+function datesInOrder(value: { startDate?: string | null; endDate?: string | null }) {
+  if (!value.startDate || !value.endDate) return true;
+  return value.endDate >= value.startDate;
+}
 
-export const createTripSchema = z.object({
-  startDate: z.string().date().optional(),
-  endDate: z.string().date().optional(),
-  note: z.string().trim().max(4000).optional(),
-  travelerIds: z.array(z.string()).optional(),
-});
+const dateOrder = { message: "The end date is before the start date", path: ["endDate"] };
+
+export const convertPinSchema = z
+  .object({
+    tripId: z.string().optional(),
+    startDate: z.string().date().optional(),
+    endDate: z.string().date().optional(),
+    travelerIds: z.array(z.string()).optional(),
+    note: z.string().trim().max(2000).optional(),
+  })
+  .refine(datesInOrder, dateOrder);
+
+export const createTripSchema = z
+  .object({
+    tripId: z.string().optional(),
+    startDate: z.string().date().optional(),
+    endDate: z.string().date().optional(),
+    note: z.string().trim().max(4000).optional(),
+    travelerIds: z.array(z.string()).optional(),
+  })
+  .refine(datesInOrder, dateOrder);
 
 export const updateTripSchema = z.object({
-  startDate: z.string().date().nullable().optional(),
-  endDate: z.string().date().nullable().optional(),
   note: z.string().trim().max(4000).nullable().optional(),
   travelerIds: z.array(z.string()).optional(),
   coverPhotoId: z.string().nullable().optional(),
 });
+
+export const addStopSchema = z
+  .object({
+    pinId: z.string().min(1),
+    startDate: z.string().date().optional(),
+    endDate: z.string().date().optional(),
+  })
+  .refine(datesInOrder, dateOrder);
+
+export const updateVisitSchema = z
+  .object({
+    startDate: z.string().date().nullable().optional(),
+    endDate: z.string().date().nullable().optional(),
+  })
+  .refine(datesInOrder, dateOrder);
 
 export const createPhotoSchema = z.object({
   tripId: z.string(),

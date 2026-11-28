@@ -1,5 +1,5 @@
 import { db } from "@ithaka/db";
-import { photos, pins, trips } from "@ithaka/db/schema";
+import { photos, trips } from "@ithaka/db/schema";
 import { MAX_PHOTOS_PER_TRIP, canContribute, createPhotoSchema } from "@ithaka/shared";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
@@ -16,9 +16,7 @@ export const photoRoutes = new Hono<AppEnv>()
     const body = await c.req.json<{ tripId: string; contentType?: string }>();
     const trip = await db.query.trips.findFirst({ where: eq(trips.id, body.tripId) });
     if (!trip) throw new HTTPException(404, { message: "Trip not found" });
-    const pin = await db.query.pins.findFirst({ where: eq(pins.id, trip.pinId) });
-    if (!pin) throw new HTTPException(404, { message: "Pin not found" });
-    const membership = await requireMembership(me.id, pin.circleId);
+    const membership = await requireMembership(me.id, trip.circleId);
     if (!canContribute(membership.role)) {
       throw new HTTPException(403, { message: "You cannot add photos here" });
     }
@@ -27,7 +25,7 @@ export const photoRoutes = new Hono<AppEnv>()
       throw new HTTPException(400, { message: `This scrapbook page holds ${MAX_PHOTOS_PER_TRIP} photos` });
     }
     const ext = (body.contentType ?? "image/jpeg").split("/")[1] ?? "jpg";
-    const storageKey = `${pin.circleId}/${trip.id}/${id("pho")}.${ext}`;
+    const storageKey = `${trip.circleId}/${trip.id}/${id("pho")}.${ext}`;
     const target = await createUploadTarget(storageKey, body.contentType ?? "image/jpeg");
     return c.json(target);
   })
@@ -50,14 +48,12 @@ export const photoRoutes = new Hono<AppEnv>()
     const body = createPhotoSchema.parse(await c.req.json());
     const trip = await db.query.trips.findFirst({ where: eq(trips.id, body.tripId) });
     if (!trip) throw new HTTPException(404, { message: "Trip not found" });
-    const pin = await db.query.pins.findFirst({ where: eq(pins.id, trip.pinId) });
-    if (!pin) throw new HTTPException(404, { message: "Pin not found" });
-    await requireMembership(me.id, pin.circleId);
+    await requireMembership(me.id, trip.circleId);
     const existing = await db.select().from(photos).where(eq(photos.tripId, trip.id));
     const photoId = id("pho");
     await db.insert(photos).values({
       id: photoId,
-      circleId: pin.circleId,
+      circleId: trip.circleId,
       tripId: trip.id,
       storageKey: body.storageKey,
       caption: body.caption,

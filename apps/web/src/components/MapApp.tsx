@@ -201,8 +201,10 @@ export function MapApp({ userId, userName }: { userId: string; userName: string 
 
       {selected && circle && (
         <PinSheet
+          key={selected.id}
           pin={selected}
           circle={circle}
+          circleTrips={trips}
           userId={userId}
           onClose={() => setSelectedId(null)}
           onChange={() => refreshSelected(selected.id)}
@@ -210,6 +212,7 @@ export function MapApp({ userId, userName }: { userId: string; userName: string 
             setSelectedId(null);
             await loadPins();
           }}
+          onOpenPin={(pinId) => setSelectedId(pinId)}
         />
       )}
 

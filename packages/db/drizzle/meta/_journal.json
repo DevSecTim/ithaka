@@ -8,6 +8,13 @@
       "when": 1789155667804,
       "tag": "0000_minor_titania",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795825187798,
+      "tag": "0001_trips_span_pins",
+      "breakpoints": true
     }
   ]
 }
