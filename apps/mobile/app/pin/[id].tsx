@@ -46,14 +46,29 @@ export default function PinScreen() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
 
-  async function load() {
-    const { pin: next } = await api<{ pin: Pin }>(`/api/pins/${id}`);
+  function showVisit(next: Pin, visit: Visit | undefined) {
     setPin(next);
-    const visit = next.visits?.find((item) => item.id === visitId) ?? next.visits?.[0];
     setVisitId(visit?.id ?? null);
     setNote(visit?.trip?.note ?? next.note ?? "");
     setStartDate(visit?.startDate ?? "");
     setEndDate(visit?.endDate ?? "");
+  }
+
+  async function load() {
+    const { pin: next } = await api<{ pin: Pin }>(`/api/pins/${id}`);
+    const visit = next.visits?.find((item) => item.id === visitId) ?? next.visits?.[0];
+    showVisit(next, visit);
+  }
+
+  async function recordVisit(body: Record<string, unknown>) {
+    if (!pin) return;
+    const previous = new Set((pin.visits ?? []).map((visit) => visit.id));
+    const { pin: next } = await api<{ pin: Pin }>(`/api/pins/${pin.id}/visit`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    const created = next.visits?.find((visit) => !previous.has(visit.id)) ?? next.visits?.[0];
+    showVisit(next, created);
   }
 
   useEffect(() => {
@@ -78,9 +93,7 @@ export default function PinScreen() {
       <Text style={{ fontSize: 32 }}>{pin.placeName}</Text>
       {visits.length === 0 && (
         <Pressable
-          onPress={() =>
-            void api(`/api/pins/${pin.id}/visit`, { method: "POST", body: JSON.stringify({ note }) }).then(load)
-          }
+          onPress={() => void recordVisit({ note })}
           style={{ backgroundColor: "#c45c3e", padding: 12, borderRadius: 999 }}
         >
           <Text style={{ color: "#fbf7f0", textAlign: "center" }}>We went</Text>
@@ -88,7 +101,7 @@ export default function PinScreen() {
       )}
       {visits.length > 0 && (
         <Pressable
-          onPress={() => void api(`/api/pins/${pin.id}/visit`, { method: "POST", body: JSON.stringify({}) }).then(load)}
+          onPress={() => void recordVisit({})}
           style={{ padding: 12, borderRadius: 999, borderWidth: 1, borderColor: "#d8ccb8" }}
         >
           <Text style={{ textAlign: "center" }}>We went again</Text>
